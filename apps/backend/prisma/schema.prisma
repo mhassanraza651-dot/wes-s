@@ -1,0 +1,307 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum UserRole {
+  USER
+  ADMIN
+  SUPPORT
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  LOCKED
+  SELF_EXCLUDED
+}
+
+enum TransactionType {
+  DEMO_CREDIT
+  DEPOSIT
+  WITHDRAWAL
+  WAGER_DEBIT
+  PAYOUT_CREDIT
+  REFUND
+  ADJUSTMENT
+}
+
+enum TransactionStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+  REVERSED
+}
+
+enum GameStatus {
+  ACTIVE
+  MAINTENANCE
+  DISABLED
+}
+
+enum RoundStatus {
+  WAITING
+  BETTING_OPEN
+  RUNNING
+  CRASHED
+  SETTLED
+  CANCELLED
+}
+
+enum EntryStatus {
+  PENDING
+  WON
+  LOST
+  REFUNDED
+  CANCELLED
+}
+
+enum PaymentProvider {
+  MOCK
+  EASYPAISA
+  JAZZCASH
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+  REVERSED
+}
+
+model User {
+  id                   String       @id @default(uuid())
+  username             String       @unique
+  email                String       @unique
+  fullName             String?
+  phone                String?
+  passwordHash         String
+  role                 UserRole     @default(USER)
+  status               UserStatus   @default(ACTIVE)
+  failedLoginAttempts  Int          @default(0)
+  lockedUntil          DateTime?
+  suspensionReason     String?
+  selfExcludedUntil    DateTime?
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  passkeys             Passkey[]
+  sessions             Session[]
+  wallet               Wallet?
+  transactions         WalletTransaction[]
+  gameEntries          GameEntry[]
+  gameResults          GameResult[]
+  paymentAttempts      PaymentAttempt[]
+  notifications        Notification[]
+
+  @@index([role])
+  @@index([status])
+}
+
+model Passkey {
+  id            String    @id @default(uuid())
+  userId        String
+  credentialId  String    @unique
+  publicKey     String    // Base64-encoded or PEM string
+  counter       BigInt    @default(0)
+  transports    String?   // JSON-stringified array e.g. ["internal", "hybrid"]
+  deviceName    String?
+  createdAt     DateTime  @default(now())
+  lastUsedAt    DateTime?
+
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Session {
+  id               String    @id @default(uuid())
+  userId           String
+  refreshTokenHash String
+  deviceInfo       String
+  ip               String
+  revokedAt        DateTime?
+  expiresAt        DateTime
+  createdAt        DateTime  @default(now())
+
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([refreshTokenHash])
+}
+
+model Wallet {
+  id               String              @id @default(uuid())
+  userId           String              @unique
+  currency         String              @default("PKR")
+  availableBalance BigInt              @default(0) // Stored in minor units (1 PKR = 100 paisas)
+  reservedBalance  BigInt              @default(0) // In-flight wagers / reserved funds
+  hasClaimedDemo   Boolean             @default(false)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  user             User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions     WalletTransaction[]
+
+  @@index([userId])
+}
+
+model WalletTransaction {
+  id                String            @id @default(uuid())
+  walletId          String
+  userId            String
+  type              TransactionType
+  amount            BigInt            // Minor units (positive for credits, negative for debits or unsigned with type indicator)
+  currency          String            @default("PKR")
+  status            TransactionStatus @default(COMPLETED)
+  idempotencyKey    String            @unique
+  externalReference String?
+  metadata          Json?
+  createdAt         DateTime          @default(now())
+  completedAt       DateTime?
+
+  wallet            Wallet            @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  user              User              @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([walletId])
+  @@index([userId])
+  @@index([type])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model Game {
+  id            String       @id @default(uuid())
+  name          String
+  slug          String       @unique // dragon-tiger, jackpot, roulette, aviator
+  status        GameStatus   @default(ACTIVE)
+  configuration Json         // minBet, maxBet, houseEdge, timer durations, etc.
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  rounds        GameRound[]
+
+  @@index([slug])
+}
+
+model GameRound {
+  id              String      @id @default(uuid())
+  gameId          String
+  roundNumber     Int
+  status          RoundStatus @default(WAITING)
+  seedCommitment  String      // SHA-256 hash of serverSeed:clientSeed:nonce committed BEFORE round opens
+  seedReveal      String?     // Revealed serverSeed when round is settled
+  serverSeed      String?     // Hidden until settled
+  clientSeed      String?     // Public client seed
+  nonce           Int         @default(0)
+  outcome         Json?       // Authoritative settled outcome
+  startedAt       DateTime    @default(now())
+  endedAt         DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  game            Game        @relation(fields: [gameId], references: [id], onDelete: Restrict)
+  entries         GameEntry[]
+  results         GameResult[]
+
+  @@unique([gameId, roundNumber])
+  @@index([gameId, status])
+  @@index([status])
+}
+
+model GameEntry {
+  id              String      @id @default(uuid())
+  roundId         String
+  userId          String
+  gameAction      Json        // Bets details (e.g. selection, multiplier target)
+  amount          BigInt      // Minor units
+  status          EntryStatus @default(PENDING)
+  idempotencyKey  String      @unique
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  round           GameRound   @relation(fields: [roundId], references: [id], onDelete: Restrict)
+  user            User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  result          GameResult?
+
+  @@index([roundId])
+  @@index([userId])
+  @@index([status])
+}
+
+model GameResult {
+  id           String    @id @default(uuid())
+  roundId      String
+  userId       String
+  entryId      String    @unique
+  outcome      Json      // Settlement details (payout calculation, multipliers)
+  payoutAmount BigInt    // Minor units (0 if lost)
+  settledAt    DateTime  @default(now())
+
+  round        GameRound @relation(fields: [roundId], references: [id], onDelete: Restrict)
+  user         User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  entry        GameEntry @relation(fields: [entryId], references: [id], onDelete: Restrict)
+
+  @@index([roundId])
+  @@index([userId])
+  @@index([settledAt])
+}
+
+model PaymentAttempt {
+  id                String          @id @default(uuid())
+  userId            String
+  provider          PaymentProvider @default(MOCK)
+  providerReference String?
+  amount            BigInt          // Minor units
+  currency          String          @default("PKR")
+  status            PaymentStatus   @default(PENDING)
+  idempotencyKey    String          @unique
+  metadata          Json?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  user              User            @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId])
+  @@index([provider])
+  @@index([status])
+}
+
+model Notification {
+  id        String    @id @default(uuid())
+  userId    String
+  type      String    // TRANSACTION, SECURITY, GAME, PROMOTION
+  title     String
+  message   String
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+}
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  actorUserId  String?  // Null for system/cron events
+  action       String   // e.g. "USER_LOGIN", "WALLET_ADJUSTMENT", "SEED_ROTATION"
+  resourceType String   // e.g. "USER", "WALLET", "GAME_ROUND"
+  resourceId   String?
+  metadata     Json?    // Sanitized - NO passwords or tokens
+  ip           String?
+  userAgent    String?
+  createdAt    DateTime @default(now())
+
+  @@index([actorUserId])
+  @@index([action])
+  @@index([resourceType, resourceId])
+  @@index([createdAt])
+}
