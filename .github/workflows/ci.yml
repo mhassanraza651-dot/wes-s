@@ -1,0 +1,149 @@
+name: CI & Security Pipeline
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  lint-and-audit:
+    name: Lint, Audit & Typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Supply Chain Dependency Audit
+        run: npm audit --audit-level=high
+
+      - name: Build Shared Packages
+        run: npm run build:packages
+
+      - name: Lint Codebase
+        run: npm run lint
+
+  secret-scanning:
+    name: Secret Scanning (TruffleHog)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run TruffleHog Secret Scanner
+        uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          base: ${{ github.event.repository.default_branch }}
+          head: HEAD
+          extra_args: --only-verified
+
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Run Semgrep Rules
+        run: semgrep scan --config=auto --error
+
+  test:
+    name: Automated Unit & Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: gaming_platform_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Build Shared Packages
+        run: npm run build:packages
+
+      - name: Prisma Client Generation & Migration
+        env:
+          DATABASE_URL: postgresql://postgres:root@localhost:5432/gaming_platform_test?schema=public
+        run: |
+          npx prisma generate --schema=apps/backend/prisma/schema.prisma
+          npx prisma migrate deploy --schema=apps/backend/prisma/schema.prisma
+
+      - name: Run Backend Tests
+        env:
+          DATABASE_URL: postgresql://postgres:root@localhost:5432/gaming_platform_test?schema=public
+          REDIS_URL: redis://localhost:6379
+          JWT_ACCESS_SECRET: test-jwt-access-secret-32-chars-long-minimum
+          JWT_REFRESH_SECRET: test-jwt-refresh-secret-32-chars-long-min
+          WEBAUTHN_RP_ID: localhost
+          WEBAUTHN_RP_NAME: "Multi-Game Platform PKR Demo"
+          WEBAUTHN_ORIGIN: http://localhost:3000
+          PAYMENT_MODE: mock
+          REAL_MONEY_GAMING_ENABLED: "false"
+          ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        run: npm run test
+
+  build:
+    name: Production Builds
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate --schema=apps/backend/prisma/schema.prisma
+
+      - name: Build All Workspaces
+        run: npm run build

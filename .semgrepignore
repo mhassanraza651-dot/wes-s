@@ -1,0 +1,7 @@
+# Semgrep Ignore Rules
+node_modules/
+dist/
+.next/
+coverage/
+*.min.js
+package-lock.json

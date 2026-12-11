@@ -1,0 +1,25 @@
+{
+  "name": "gaming-platform",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build:packages": "npm run --workspace=@gaming-platform/shared-types build && npm run --workspace=@gaming-platform/validation build",
+    "build:backend": "npm run --workspace=@gaming-platform/backend build",
+    "build:frontend": "npm run --workspace=@gaming-platform/frontend build",
+    "build": "npm run build:packages && npm run build:backend && npm run build:frontend",
+    "start:backend": "npm run --workspace=@gaming-platform/backend start",
+    "dev:backend": "npm run --workspace=@gaming-platform/backend start:dev",
+    "dev:frontend": "npm run --workspace=@gaming-platform/frontend dev",
+    "test": "npm run test --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "audit": "npm audit --audit-level=high"
+  },
+  "devDependencies": {
+    "rimraf": "^6.0.1",
+    "typescript": "^5.8.0"
+  }
+}
